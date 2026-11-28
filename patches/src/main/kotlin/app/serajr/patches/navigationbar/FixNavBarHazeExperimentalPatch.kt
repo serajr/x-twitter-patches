@@ -68,6 +68,7 @@ private const val WRITE_STATE_DESCRIPTOR = "${MAIN_ACTIVITY}->${WRITE_STATE_NAME
 
 private const val TAB_CONTENT = "Lcom/x/main/tabs/x;"
 private const val ENABLE_LEGACY_TAB_PUSH = false
+private const val ENABLE_LEGACY_TAB_CHILD_STACK = false
 private const val TAB_NAVIGATOR = "Lcom/x/main/tabs/g;"
 private const val CHILD_STACK = "Lcom/arkivanov/decompose/router/stack/a;"
 private const val TAB_STACK_FIELD = "${TAB_NAVIGATOR}->p:Lcom/arkivanov/decompose/value/operator/a;"
@@ -218,7 +219,7 @@ private fun Method.scaffoldDebugAnchor(): Pair<Int, Int>? {
 @Suppress("unused")
 val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
     name = "Fix Navigation Bar Haze (Experimental)",
-    description = "D3-K1A.11-T5 Global Overlay Fix 3-T3A.1: independent Haze source and optional legacy Tab Push diagnostics.",
+    description = "D3-K1A.11-T5 Global Overlay Fix 3-T3A.2: independent Haze source and optional legacy Tab Push and per-tab ChildStack hooks.",
     default = false
 ) {
     compatibleWith(Constants.COMPATIBILITY_X)
@@ -265,16 +266,13 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
             BOX_SCOPE_INSTANCE,
             MODIFIER_SINGLETON,
             NAV_INSETS_FIELD,
-            TAB_STACK_FIELD,
-            BACKSTACK_FIELD,
             ROOT_STACK_FIELD,
             ROOT_CONFIG_FIELD,
             ROOT_CHILDREN_FIELD,
             "${CHILD_STACK}->a:Lcom/arkivanov/decompose/b;",
             "Lcom/arkivanov/decompose/b;->b:Ljava/lang/Object;",
-            "Lcom/x/compose/core/s2;->a:Ljava/lang/Object;",
-            "${TAB_CONTENT}->c:Lcom/x/navigation/wd;"
-        ) + (if (ENABLE_LEGACY_TAB_PUSH) setOf("${TAB_NAVIGATOR}->h:Lcom/x/navigation/wd;") else emptySet()) + (if (USE_PROGRESSIVE_HAZE) setOf(PROGRESSIVE_EASING) else emptySet()) +
+            "Lcom/x/compose/core/s2;->a:Ljava/lang/Object;"
+        ) + (if (ENABLE_LEGACY_TAB_CHILD_STACK) setOf(TAB_STACK_FIELD, BACKSTACK_FIELD, "${TAB_CONTENT}->c:Lcom/x/navigation/wd;") else emptySet()) + (if (ENABLE_LEGACY_TAB_PUSH) setOf("${TAB_NAVIGATOR}->h:Lcom/x/navigation/wd;") else emptySet()) + (if (USE_PROGRESSIVE_HAZE) setOf(PROGRESSIVE_EASING) else emptySet()) +
             (if (USE_PROGRESSIVE_HAZE && USE_PROGRESSIVE_MASK)
                 setOf(MASK_BLACK, MASK_TRANSPARENT) else emptySet())
 
@@ -379,7 +377,7 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
                     originalTabPush = candidates.single()
                 }
 
-                TAB_CONTENT -> {
+                TAB_CONTENT -> if (ENABLE_LEGACY_TAB_CHILD_STACK) {
                     val candidates =
                         classDef.methods.filter {
                             it.name == "invoke"
@@ -455,8 +453,9 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
         val bottomBar = originalBottomBar
             ?: error("FixNavigationBarHaze: t2.a not found.")
 
-        val tab = originalTabContent
-            ?: error("FixNavigationBarHaze: tabs/x.invoke not found.")
+        val tab = if (ENABLE_LEGACY_TAB_CHILD_STACK) {
+            originalTabContent ?: error("FixNavigationBarHaze: tabs/x.invoke not found.")
+        } else null
 
         val tabPush = if (ENABLE_LEGACY_TAB_PUSH) {
             originalTabPush ?: error("FixNavigationBarHaze: tabs/g.t not found.")
@@ -473,10 +472,11 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
                 it.toString() == bottomBar.toString()
             }
 
-        val mutableTab =
-            mutableClassDefBy(tab.definingClass).methods.first {
-                it.toString() == tab.toString()
+        val mutableTab = tab?.let { target ->
+            mutableClassDefBy(target.definingClass).methods.first {
+                it.toString() == target.toString()
             }
+        }
 
         val mutableTabPush = tabPush?.let { target ->
             mutableClassDefBy(target.definingClass).methods.first {
@@ -585,8 +585,8 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
 
         // REA verified these register layouts for X 12.40.1.
         require(
-            mutableTab.implementation!!.registerCount == 26 &&
-                tabAnchor >= 0
+            !ENABLE_LEGACY_TAB_CHILD_STACK ||
+                (mutableTab?.implementation?.registerCount == 26 && tabAnchor >= 0)
         ) {
             "FixNavigationBarHaze: unexpected tab content register layout."
         }
@@ -1355,7 +1355,7 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
         // Diagnostic A: active per-tab ChildStack.
         // REA verified v6 through v10 are available at this anchor.
 
-        mutableTab.addInstructions(
+        mutableTab?.addInstructions(
             tabAnchor + 1,
             """
                 iget-object v6, v1, $BACKSTACK_FIELD
@@ -1541,7 +1541,7 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
                 sput-boolean v0, $versionLoggedField
 
                 const-string v0, "$DIAG_TAG"
-                const-string v1, "D3-K1A.11-T5 GLOBAL OVERLAY FIX 3-T3A.1 ACTIVE"
+                const-string v1, "D3-K1A.11-T5 GLOBAL OVERLAY FIX 3-T3A.2 ACTIVE"
 
                 invoke-static {v0, v1}, Landroid/util/Log;->d(Ljava/lang/String;Ljava/lang/String;)I
 
