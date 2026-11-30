@@ -70,6 +70,7 @@ private const val TAB_CONTENT = "Lcom/x/main/tabs/x;"
 private const val ENABLE_LEGACY_TAB_PUSH = false
 private const val ENABLE_LEGACY_TAB_CHILD_STACK = false
 private const val ENABLE_LEGACY_ROOT_CONTEXT = false
+private const val ENABLE_LEGACY_BOTTOM_BAR = false
 private const val TAB_NAVIGATOR = "Lcom/x/main/tabs/g;"
 private const val CHILD_STACK = "Lcom/arkivanov/decompose/router/stack/a;"
 private const val TAB_STACK_FIELD = "${TAB_NAVIGATOR}->p:Lcom/arkivanov/decompose/value/operator/a;"
@@ -220,7 +221,7 @@ private fun Method.scaffoldDebugAnchor(): Pair<Int, Int>? {
 @Suppress("unused")
 val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
     name = "Fix Navigation Bar Haze (Experimental)",
-    description = "D3-K1A.11-T5 Global Overlay Fix 3-T3A.3: independent Haze source and optional legacy navigation hooks.",
+    description = "D3-K1A.11-T5 Global Overlay Fix 3-T3A.4: independent Haze source and optional legacy navigation hooks.",
     default = false
 ) {
     compatibleWith(Constants.COMPATIBILITY_X)
@@ -336,7 +337,7 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
                     }
                 }
 
-                BOTTOM_BAR_OWNER -> {
+                BOTTOM_BAR_OWNER -> if (ENABLE_LEGACY_BOTTOM_BAR) {
                     originalBottomBar =
                         classDef.methods.firstOrNull { method ->
                             method.name == "a" &&
@@ -448,8 +449,9 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
         val root = originalRoot
             ?: error("FixNavigationBarHaze: MainActivity.P not found.")
 
-        val bottomBar = originalBottomBar
-            ?: error("FixNavigationBarHaze: t2.a not found.")
+        val bottomBar = if (ENABLE_LEGACY_BOTTOM_BAR) {
+            originalBottomBar ?: error("FixNavigationBarHaze: t2.a not found.")
+        } else null
 
         val tab = if (ENABLE_LEGACY_TAB_CHILD_STACK) {
             originalTabContent ?: error("FixNavigationBarHaze: tabs/x.invoke not found.")
@@ -465,10 +467,11 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
             it.toString() == root.toString()
         }
 
-        val mutableBottomBar =
-            mutableClassDefBy(bottomBar.definingClass).methods.first {
-                it.toString() == bottomBar.toString()
+        val mutableBottomBar = bottomBar?.let { target ->
+            mutableClassDefBy(target.definingClass).methods.first {
+                it.toString() == target.toString()
             }
+        }
 
         val mutableTab = tab?.let { target ->
             mutableClassDefBy(target.definingClass).methods.first {
@@ -545,41 +548,44 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
                 "Landroidx/compose/runtime/o0;->u(Z)V"
         )
 
-        val barIns =
-            mutableBottomBar.implementation!!.instructions.toList()
+        val visibilityIndex = bottomBar?.let { target ->
+            val barIns =
+                requireNotNull(mutableBottomBar).implementation!!.instructions.toList()
 
-        val visibilityCandidates = barIns.indices.filter { index ->
-            if (
-                index == 0 ||
-                bottomBar.refAt(index)
-                    ?.startsWith(ANIMATED_VISIBILITY_PREFIX) != true ||
-                barIns[index].opcode != Opcode.INVOKE_STATIC_RANGE
-            ) return@filter false
+            val visibilityCandidates = barIns.indices.filter { index ->
+                if (
+                    index == 0 ||
+                    target.refAt(index)
+                        ?.startsWith(ANIMATED_VISIBILITY_PREFIX) != true ||
+                    barIns[index].opcode != Opcode.INVOKE_STATIC_RANGE
+                ) return@filter false
 
-            val range = barIns[index] as? RegisterRangeInstruction
-                ?: return@filter false
+                val range = barIns[index] as? RegisterRangeInstruction
+                    ?: return@filter false
 
-            val previous = barIns[index - 1]
+                val previous = barIns[index - 1]
 
-            range.startRegister == 9 &&
-                range.registerCount == 10 &&
-                previous.opcode == Opcode.CONST_4 &&
-                (previous as? OneRegisterInstruction)?.registerA == 5 &&
-                (previous as? NarrowLiteralInstruction)?.narrowLiteral == 1 &&
-                (index + 1 until minOf(
-                    index + 32,
-                    barIns.size
-                )).any {
-                    bottomBar.refAt(it)
-                        ?.startsWith(BOTTOM_BAR_STATE_PROVIDER_PREFIX) == true
-                }
+                range.startRegister == 9 &&
+                    range.registerCount == 10 &&
+                    previous.opcode == Opcode.CONST_4 &&
+                    (previous as? OneRegisterInstruction)?.registerA == 5 &&
+                    (previous as? NarrowLiteralInstruction)?.narrowLiteral == 1 &&
+                    (index + 1 until minOf(
+                        index + 32,
+                        barIns.size
+                    )).any {
+                        target.refAt(it)
+                            ?.startsWith(BOTTOM_BAR_STATE_PROVIDER_PREFIX) == true
+                    }
+            }
+
+            require(visibilityCandidates.size == 1) {
+                "FixNavigationBarHaze: expected one Bottom Bar visibility anchor."
+            }
+
+            visibilityCandidates.single()
+
         }
-
-        require(visibilityCandidates.size == 1) {
-            "FixNavigationBarHaze: expected one Bottom Bar visibility anchor."
-        }
-
-        val visibilityIndex = visibilityCandidates.single()
 
         // REA verified these register layouts for X 12.40.1.
         require(
@@ -1110,11 +1116,13 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
             )
         }
 
-        addStateBridge(
-            "serajrBottomBarVisibleState",
-            GET_STATE_NAME,
-            WRITE_STATE_NAME
-        )
+        if (ENABLE_LEGACY_BOTTOM_BAR) {
+            addStateBridge(
+                "serajrBottomBarVisibleState",
+                GET_STATE_NAME,
+                WRITE_STATE_NAME
+            )
+        }
 
         addStateBridge(
             "serajrFeedActiveState",
@@ -1350,10 +1358,12 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
 
         // Validated Bottom Bar visibility publication.
 
-        mutableBottomBar.addInstructions(
-            visibilityIndex,
-            "invoke-static {v10}, $WRITE_STATE_DESCRIPTOR"
-        )
+        if (ENABLE_LEGACY_BOTTOM_BAR) {
+            requireNotNull(mutableBottomBar).addInstructions(
+                requireNotNull(visibilityIndex),
+                "invoke-static {v10}, $WRITE_STATE_DESCRIPTOR"
+            )
+        }
 
         // Diagnostic A: active per-tab ChildStack.
         // REA verified v6 through v10 are available at this anchor.
@@ -1544,7 +1554,7 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
                 sput-boolean v0, $versionLoggedField
 
                 const-string v0, "$DIAG_TAG"
-                const-string v1, "D3-K1A.11-T5 GLOBAL OVERLAY FIX 3-T3A.3 ACTIVE"
+                const-string v1, "D3-K1A.11-T5 GLOBAL OVERLAY FIX 3-T3A.4 ACTIVE"
 
                 invoke-static {v0, v1}, Landroid/util/Log;->d(Ljava/lang/String;Ljava/lang/String;)I
 
