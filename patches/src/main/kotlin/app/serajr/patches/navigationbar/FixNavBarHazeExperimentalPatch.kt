@@ -222,7 +222,7 @@ private fun Method.scaffoldDebugAnchor(): Pair<Int, Int>? {
 @Suppress("unused")
 val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
     name = "Fix Navigation Bar Haze (Experimental)",
-    description = "D3-K1A.11-T5 Global Overlay Fix 3-T3A.5: independent Haze source and optional legacy navigation hooks.",
+    description = "D3-K1A.11-T5 Global Overlay Fix 3-T3A.6: independent Haze source and optional legacy navigation hooks.",
     default = false
 ) {
     compatibleWith(Constants.COMPATIBILITY_X)
@@ -230,7 +230,6 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
 
     execute {
         var originalOnCreate: Method? = null
-        var originalRoot: Method? = null
         var originalBottomBar: Method? = null
         var originalTabContent: Method? = null
         var originalTabPush: Method? = null
@@ -250,34 +249,25 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
             FILL_WIDTH,
             NAV_INSETS_FACTORY,
             INSETS_PADDING,
-            SPACER_CALL,
             STATE_FACTORY,
-            SOURCE_MODIFIER,
-            LAMBDA_FACTORY,
-            WRAPPER_CTOR,
-            MUTABLE_STATE_FACTORY,
-            MUTABLE_STATE_GET,
-            MUTABLE_STATE_SET
-        ) + (if (USE_PROGRESSIVE_HAZE) setOf(PROGRESSIVE_CTOR, PROGRESSIVE_SETTER) else emptySet()) +
+            SOURCE_MODIFIER
+        ) + (if (ENABLE_LEGACY_TAB_CHILD_STACK || ENABLE_LEGACY_BOTTOM_BAR || ENABLE_LEGACY_ROOT_CONTEXT)
+            setOf(MUTABLE_STATE_FACTORY, MUTABLE_STATE_SET) else emptySet()) + (if (USE_PROGRESSIVE_HAZE) setOf(PROGRESSIVE_CTOR, PROGRESSIVE_SETTER) else emptySet()) +
             (if (USE_PROGRESSIVE_HAZE && USE_PROGRESSIVE_MASK)
                 setOf(PROGRESSIVE_MASK_FACTORY, PROGRESSIVE_MASK_SETTER, MASK_COLOR_CTOR)
             else emptySet())
 
         val requiredFields = setOf(
-            BOTTOM_START,
             BOTTOM_CENTER,
             BOX_SCOPE_INSTANCE,
             MODIFIER_SINGLETON,
-            NAV_INSETS_FIELD,
-            "${CHILD_STACK}->a:Lcom/arkivanov/decompose/b;",
-            "Lcom/arkivanov/decompose/b;->b:Ljava/lang/Object;"
-        ) + (if (ENABLE_LEGACY_ROOT_CONTEXT) setOf(ROOT_STACK_FIELD, ROOT_CONFIG_FIELD, ROOT_CHILDREN_FIELD) else emptySet()) + (if (ENABLE_LEGACY_TAB_CHILD_STACK) setOf(TAB_STACK_FIELD, BACKSTACK_FIELD, "${TAB_CONTENT}->c:Lcom/x/navigation/wd;", "Lcom/x/compose/core/s2;->a:Ljava/lang/Object;") else emptySet()) + (if (ENABLE_LEGACY_TAB_PUSH) setOf("${TAB_NAVIGATOR}->h:Lcom/x/navigation/wd;") else emptySet()) + (if (USE_PROGRESSIVE_HAZE) setOf(PROGRESSIVE_EASING) else emptySet()) +
+            NAV_INSETS_FIELD
+        ) + (if (ENABLE_LEGACY_ROOT_CONTEXT) setOf(ROOT_STACK_FIELD, ROOT_CONFIG_FIELD, ROOT_CHILDREN_FIELD, ROOT_CHILD_FIELD) else emptySet()) + (if (ENABLE_LEGACY_TAB_CHILD_STACK) setOf(TAB_STACK_FIELD, BACKSTACK_FIELD, ROOT_CHILD_FIELD, "Lcom/arkivanov/decompose/b;->b:Ljava/lang/Object;", "${TAB_CONTENT}->c:Lcom/x/navigation/wd;", "Lcom/x/compose/core/s2;->a:Ljava/lang/Object;") else emptySet()) + (if (ENABLE_LEGACY_TAB_PUSH) setOf("${TAB_NAVIGATOR}->h:Lcom/x/navigation/wd;") else emptySet()) + (if (USE_PROGRESSIVE_HAZE) setOf(PROGRESSIVE_EASING) else emptySet()) +
             (if (USE_PROGRESSIVE_HAZE && USE_PROGRESSIVE_MASK)
                 setOf(MASK_BLACK, MASK_TRANSPARENT) else emptySet())
 
         val foundMethods = mutableSetOf<String>()
         val foundFields = mutableSetOf<String>()
-        var wrapperVerified = false
         val rootRouteTypes = mutableSetOf<String>()
 
         classDefForEach { classDef ->
@@ -313,27 +303,6 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
                     originalOnCreate = classDef.methods.singleOrNull {
                         it.name == "onCreate" && it.returnType == "V" &&
                             it.parameterTypes.map { type -> type.toString() } == listOf("Landroid/os/Bundle;")
-                    }
-                    originalRoot = classDef.methods.firstOrNull { method ->
-                        method.name == "P" &&
-                            method.returnType == "V" &&
-                            method.parameterTypes.map { it.toString() } ==
-                            listOf(
-                                "Z",
-                                "Landroidx/compose/runtime/internal/g;",
-                                "Landroidx/compose/runtime/Composer;",
-                                "I"
-                            )
-                    }
-                }
-
-                SOURCE_WRAPPER -> {
-                    wrapperVerified = classDef.methods.any { method ->
-                        method.name == "invoke" &&
-                            method.implementation?.instructions?.any {
-                                (it as? ReferenceInstruction)
-                                    ?.reference?.toString() == SOURCE_MODIFIER
-                            } == true
                     }
                 }
 
@@ -423,8 +392,7 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
         }
 
         require(
-            wrapperVerified &&
-                (!ENABLE_LEGACY_ROOT_CONTEXT || rootRouteTypes.containsAll(setOf(ROOT_LANDING, ROOT_TABS))) &&
+            (!ENABLE_LEGACY_ROOT_CONTEXT || rootRouteTypes.containsAll(setOf(ROOT_LANDING, ROOT_TABS))) &&
                 foundMethods.containsAll(requiredMethods) &&
                 foundFields.containsAll(requiredFields)
         ) {
@@ -446,9 +414,6 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
             mutable to input
         } else null
 
-        val root = originalRoot
-            ?: error("FixNavigationBarHaze: MainActivity.P not found.")
-
         val bottomBar = if (ENABLE_LEGACY_BOTTOM_BAR) {
             originalBottomBar ?: error("FixNavigationBarHaze: t2.a not found.")
         } else null
@@ -461,11 +426,7 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
             originalTabPush ?: error("FixNavigationBarHaze: tabs/g.t not found.")
         } else null
 
-        val mutableClass = mutableClassDefBy(root.definingClass)
-
-        val mutableRoot = mutableClass.methods.first {
-            it.toString() == root.toString()
-        }
+        val mutableClass = mutableClassDefBy(MAIN_ACTIVITY)
 
         val mutableBottomBar = bottomBar?.let { target ->
             mutableClassDefBy(target.definingClass).methods.first {
@@ -484,69 +445,6 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
                 it.toString() == target.toString()
             }
         }
-
-        val implementation = mutableRoot.implementation
-            ?: error("Missing root implementation")
-
-        require(implementation.registerCount == 15)
-
-        val instructions = implementation.instructions.toList()
-
-        val contentCandidates = instructions.indices.filter { index ->
-            if (root.refAt(index) != CONTENT_INVOKE) {
-                return@filter false
-            }
-
-            val call = instructions[index] as? FiveRegisterInstruction
-                ?: return@filter false
-
-            call.registerCount == 3 &&
-                call.registerC == 12 &&
-                call.registerD == 4 &&
-                call.registerE == 13 &&
-                (index + 1 until minOf(
-                    index + 6,
-                    instructions.size
-                )).any {
-                    root.refAt(it) == BOTTOM_CENTER
-                }
-        }
-
-        require(contentCandidates.size == 1) {
-            "FixNavigationBarHaze: expected one root content invocation."
-        }
-
-        val contentIndex = contentCandidates.single()
-
-        val spacerCandidates = instructions.indices.filter { index ->
-            if (
-                root.refAt(index) != SPACER_CALL ||
-                index <= contentIndex
-            ) return@filter false
-
-            val call = instructions[index] as? FiveRegisterInstruction
-                ?: return@filter false
-
-            call.registerCount == 2 &&
-                call.registerC == 4 &&
-                call.registerD == 13 &&
-                (contentIndex + 1 until index).any {
-                    root.refAt(it)?.startsWith(POINTER_INPUT) == true
-                } &&
-                (contentIndex + 1 until index).any {
-                    root.refAt(it)?.contains(NAV_HANDLER) == true
-                }
-        }
-
-        require(spacerCandidates.size == 1)
-
-        val spacerIndex = spacerCandidates.single()
-
-        require(
-            spacerIndex - contentIndex < 55 &&
-                root.refAt(spacerIndex + 1) ==
-                "Landroidx/compose/runtime/o0;->u(Z)V"
-        )
 
         val visibilityIndex = bottomBar?.let { target ->
             val barIns =
@@ -1124,12 +1022,14 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
             )
         }
 
-        addStateBridge(
-            "serajrFeedActiveState",
-            GET_FEED_NAME,
-            WRITE_FEED_NAME,
-            diagnostic = true
-        )
+        if (ENABLE_LEGACY_TAB_CHILD_STACK) {
+            addStateBridge(
+                "serajrFeedActiveState",
+                GET_FEED_NAME,
+                WRITE_FEED_NAME,
+                diagnostic = true
+            )
+        }
 
         if (ENABLE_LEGACY_ROOT_CONTEXT) {
             // T5: one atomic root context state, initialized to OTHER (0).
@@ -1447,7 +1347,7 @@ val fixNavigationBarHazeExperimentalPatch = bytecodePatch(
                 sput-boolean v0, $versionLoggedField
 
                 const-string v0, "$DIAG_TAG"
-                const-string v1, "D3-K1A.11-T5 GLOBAL OVERLAY FIX 3-T3A.5 ACTIVE"
+                const-string v1, "D3-K1A.11-T5 GLOBAL OVERLAY FIX 3-T3A.6 ACTIVE"
 
                 invoke-static {v0, v1}, Landroid/util/Log;->d(Ljava/lang/String;Ljava/lang/String;)I
 
